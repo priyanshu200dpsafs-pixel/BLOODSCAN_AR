@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigation } from '../context/NavigationContext';
 import { dbOps } from '../services/db';
 import type { Patient, ScanRecord } from '../services/db';
@@ -34,21 +34,14 @@ export const AdminPanel: React.FC = () => {
   const [auditLogs, setAuditLogs] = useState<string[]>([]);
   const [saveStatus, setSaveStatus] = useState('');
 
-  useEffect(() => {
-    if (user?.role === 'admin') {
-      loadAdminDetails();
-      generateAuditLogs();
-    }
-  }, [user]);
-
-  const loadAdminDetails = async () => {
+  const loadAdminDetails = useCallback(async () => {
     const pList = await dbOps.getPatients();
     const sList = await dbOps.getScans();
     setPatients(pList);
     setScans(sList);
-  };
+  }, []);
 
-  const generateAuditLogs = () => {
+  const generateAuditLogs = useCallback(() => {
     const logs = [
       `[${new Date(Date.now() - 1 * 60 * 60 * 1000).toLocaleTimeString()}] Admin Authorized: Session initiated for ${user?.email}`,
       `[${new Date(Date.now() - 2 * 60 * 60 * 1000).toLocaleTimeString()}] PWA Sync: Background database integrity health check completed. OK.`,
@@ -57,7 +50,14 @@ export const AdminPanel: React.FC = () => {
       `[${new Date(Date.now() - 12 * 60 * 60 * 1000).toLocaleTimeString()}] Database: Seeded default clinical client datasets.`
     ];
     setAuditLogs(logs);
-  };
+  }, [user?.email]);
+
+  useEffect(() => {
+    if (user?.role === 'admin') {
+      loadAdminDetails();
+      generateAuditLogs();
+    }
+  }, [user, loadAdminDetails, generateAuditLogs]);
 
   const handleSaveThresholds = (e: React.FormEvent) => {
     e.preventDefault();

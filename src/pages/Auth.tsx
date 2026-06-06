@@ -108,8 +108,8 @@ export const Auth: React.FC = () => {
           }
         }, 1200);
       }
-    } catch (err: any) {
-      setError(err.message || 'An error occurred during authentication.');
+    } catch (err) {
+      setError((err as Error).message || 'An error occurred during authentication.');
       setLoading(false);
     }
   };
@@ -133,8 +133,8 @@ export const Auth: React.FC = () => {
           login('google.user@bloodscan.ai', 'Dr. Vikram Sarabhai', 'user');
         }, 1500);
       }
-    } catch (err: any) {
-      setError(err.message || 'An error occurred during Google OAuth.');
+    } catch (err) {
+      setError((err as Error).message || 'An error occurred during Google OAuth.');
       setLoading(false);
     }
   };

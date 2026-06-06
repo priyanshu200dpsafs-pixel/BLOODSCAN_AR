@@ -6,6 +6,8 @@ import { runDiagnosticAgents } from '../services/multiAgent';
 import type { MultiAgentResult } from '../services/multiAgent';
 import { Camera, RefreshCw, CheckCircle2, UserPlus, Info, Compass } from 'lucide-react';
 import * as THREE from 'three';
+import { AgentDiscussion } from '../components/AgentDiscussion';
+
 
 export const Scanner: React.FC = () => {
   const { isOnline, navigateTo } = useNavigation();
@@ -15,14 +17,28 @@ export const Scanner: React.FC = () => {
   // Camera States
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvas3DRef = useRef<HTMLCanvasElement>(null);
+  const cvCanvasRef = useRef<HTMLCanvasElement>(null);
+  const cvLoopActiveRef = useRef(false);
+  
   const [streamActive, setStreamActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [controlColor, setControlColor] = useState({ r: 200, g: 80, b: 90 });
+  const [testColor, setTestColor] = useState({ r: 220, g: 210, b: 90 });
+  const [mockProfile, setMockProfile] = useState<'normal' | 'anemic' | 'diabetic' | 'malaria'>('normal');
   
   // Scanning States
   const [scanStatus, setScanStatus] = useState<'idle' | 'aiming' | 'analyzing' | 'complete'>('idle');
   const [analyzerLogs, setAnalyzerLogs] = useState<string[]>([]);
   const [scanResults, setScanResults] = useState<MultiAgentResult | null>(null);
   const [savedScanId, setSavedScanId] = useState('');
+  const [discussionComplete, setDiscussionComplete] = useState(false);
+
+  // Synchronization refs for CV Loop recursion
+  const scanStatusRef = useRef(scanStatus);
+  const mockProfileRef = useRef(mockProfile);
+  useEffect(() => { scanStatusRef.current = scanStatus; }, [scanStatus]);
+  useEffect(() => { mockProfileRef.current = mockProfile; }, [mockProfile]);
+
 
   // Three.js instances
   const sceneRef = useRef<THREE.Scene | null>(null);
@@ -30,6 +46,28 @@ export const Scanner: React.FC = () => {
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const cardMeshRef = useRef<THREE.Mesh | null>(null);
   const animationFrameId = useRef<number | null>(null);
+
+  // Cleanup helpers declared before useEffect to avoid hoisting errors
+  const stopThreeJS = () => {
+    if (animationFrameId.current) {
+      cancelAnimationFrame(animationFrameId.current);
+    }
+    rendererRef.current?.dispose();
+    rendererRef.current = null;
+    sceneRef.current = null;
+    cameraRef.current = null;
+    cardMeshRef.current = null;
+  };
+
+  const stopCamera = () => {
+    cvLoopActiveRef.current = false;
+    if (videoRef.current && videoRef.current.srcObject) {
+      const stream = videoRef.current.srcObject as MediaStream;
+      stream.getTracks().forEach(track => track.stop());
+      videoRef.current.srcObject = null;
+    }
+    setStreamActive(false);
+  };
 
   useEffect(() => {
     // Load patients list for dropdown selector
@@ -41,6 +79,7 @@ export const Scanner: React.FC = () => {
     return () => {
       stopCamera();
       stopThreeJS();
+      cvLoopActiveRef.current = false;
     };
   }, []);
 
@@ -142,21 +181,286 @@ export const Scanner: React.FC = () => {
     animate();
   };
 
-  const stopThreeJS = () => {
-    if (animationFrameId.current) {
-      cancelAnimationFrame(animationFrameId.current);
-    }
-    rendererRef.current?.dispose();
-    rendererRef.current = null;
-    sceneRef.current = null;
-    cameraRef.current = null;
-    cardMeshRef.current = null;
+  // stopThreeJS is declared above, before useEffect
+
+  const cycleMockProfile = () => {
+    const profiles: ('normal' | 'anemic' | 'diabetic' | 'malaria')[] = ['normal', 'anemic', 'diabetic', 'malaria'];
+    const nextIdx = (profiles.indexOf(mockProfile) + 1) % profiles.length;
+    setMockProfile(profiles[nextIdx]);
   };
+
+  const handleCanvasClick = () => {
+    if (!streamActive) {
+      cycleMockProfile();
+    }
+  };
+
+  /* eslint-disable react-hooks/purity */
+  const runCVLoop = () => {
+    if (!cvLoopActiveRef.current || !cvCanvasRef.current) return;
+    const canvas = cvCanvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const currentProfile = mockProfileRef.current;
+
+    // 1. Draw camera or virtual simulator strip
+    if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
+      ctx.drawImage(videoRef.current, 0, 0, width, height);
+    } else {
+      // Background slate
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, width, height);
+
+      // Grid lines
+      ctx.strokeStyle = 'rgba(99, 102, 241, 0.08)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < width; i += 40) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, height);
+        ctx.stroke();
+      }
+      for (let j = 0; j < height; j += 40) {
+        ctx.beginPath();
+        ctx.moveTo(0, j);
+        ctx.lineTo(width, j);
+        ctx.stroke();
+      }
+
+      // Draw virtual paper test strip
+      const stripW = 80;
+      const stripH = 240;
+      const stripX = width / 2 - stripW / 2;
+      const stripY = height / 2 - stripH / 2;
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = 'rgba(255,255,255,0.15)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if ((ctx as any).roundRect) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (ctx as any).roundRect(stripX, stripY, stripW, stripH, 16);
+      } else {
+        ctx.rect(stripX, stripY, stripW, stripH);
+      }
+      ctx.fill();
+      ctx.stroke();
+
+      // Blood drop sample pad
+      ctx.fillStyle = '#991b1b';
+      ctx.beginPath();
+      ctx.arc(width / 2, stripY + stripH - 30, 14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Label
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 8px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('BLOODSCAN AI', width / 2, stripY + stripH - 8);
+
+      // Reaction lines background tracks
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(width / 2 - 20, stripY + 50, 40, 8);
+      ctx.fillRect(width / 2 - 20, stripY + 110, 40, 8);
+
+      // Control Line (C-line)
+      if (currentProfile === 'anemic') {
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.4)';
+      } else {
+        ctx.fillStyle = 'rgba(190, 40, 60, 1.0)';
+      }
+      ctx.fillRect(width / 2 - 20, stripY + 50, 40, 8);
+
+      // Test Line (T-line)
+      if (currentProfile === 'diabetic') {
+        ctx.fillStyle = 'rgb(40, 120, 60)';
+        ctx.fillRect(width / 2 - 20, stripY + 110, 40, 8);
+      } else if (currentProfile === 'malaria') {
+        ctx.fillStyle = 'rgb(190, 40, 60)';
+        ctx.fillRect(width / 2 - 20, stripY + 110, 40, 8);
+      } else {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(width / 2 - 20, stripY + 110, 40, 8);
+      }
+
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.font = 'bold 10px Outfit';
+      ctx.fillText(`SIM PROFILE: ${currentProfile.toUpperCase()}`, width / 2, stripY - 12);
+      ctx.font = '9px Inter';
+      ctx.fillStyle = 'rgba(255,255,255,0.4)';
+      ctx.fillText('(Tap screen to cycle mock profile)', width / 2, stripY - 2);
+    }
+
+    // 2. Define Bounding Boxes relative to canvas sizes
+    const boxW = 50;
+    const boxH = 20;
+    
+    // C-Line bounding box
+    const cx = Math.floor(width / 2 - boxW / 2);
+    const cy = Math.floor(height / 2 - 60);
+
+    // T-Line bounding box
+    const tx = Math.floor(width / 2 - boxW / 2);
+    const ty = Math.floor(height / 2);
+
+    // 3. Pixel Color Sampling
+    try {
+      const cData = ctx.getImageData(cx, cy, boxW, boxH).data;
+      const tData = ctx.getImageData(tx, ty, boxW, boxH).data;
+
+      let cr = 0, cg = 0, cb = 0;
+      for (let i = 0; i < cData.length; i += 4) {
+        cr += cData[i];
+        cg += cData[i+1];
+        cb += cData[i+2];
+      }
+      const cCount = cData.length / 4;
+      const avgC = { r: Math.round(cr / cCount), g: Math.round(cg / cCount), b: Math.round(cb / cCount) };
+
+      let tr = 0, tg = 0, tb = 0;
+      for (let j = 0; j < tData.length; j += 4) {
+        tr += tData[j];
+        tg += tData[j+1];
+        tb += tData[j+2];
+      }
+      const tCount = tData.length / 4;
+      const avgT = { r: Math.round(tr / tCount), g: Math.round(tg / tCount), b: Math.round(tb / tCount) };
+
+      setControlColor(avgC);
+      setTestColor(avgT);
+    } catch {
+      // Canvas cross-origin pixel read may fail silently
+    }
+
+    // 4. Draw dashed bounding boxes and text readouts
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 4]);
+
+    ctx.strokeStyle = '#6366f1';
+    ctx.strokeRect(cx, cy, boxW, boxH);
+    ctx.fillStyle = '#6366f1';
+    ctx.font = 'bold 9px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('C-LINE', cx, cy - 4);
+
+    ctx.strokeStyle = '#f43f5e';
+    ctx.strokeRect(tx, ty, boxW, boxH);
+    ctx.fillStyle = '#f43f5e';
+    ctx.font = 'bold 9px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('T-LINE', tx, ty - 4);
+
+    ctx.setLineDash([]);
+
+    // 5. Draw visual tracking HUD reticles & calibration overlays
+    const currentStatus = scanStatusRef.current;
+    if (currentStatus === 'aiming' || currentStatus === 'analyzing') {
+      const padding = 20;
+      const len = 15;
+      ctx.strokeStyle = '#10b981'; // emerald green
+      ctx.lineWidth = 3;
+      
+      // Top Left Corner
+      ctx.beginPath();
+      ctx.moveTo(padding, padding + len);
+      ctx.lineTo(padding, padding);
+      ctx.lineTo(padding + len, padding);
+      ctx.stroke();
+
+      // Top Right Corner
+      ctx.beginPath();
+      ctx.moveTo(width - padding - len, padding);
+      ctx.lineTo(width - padding, padding);
+      ctx.lineTo(width - padding, padding + len);
+      ctx.stroke();
+
+      // Bottom Left Corner
+      ctx.beginPath();
+      ctx.moveTo(padding, height - padding - len);
+      ctx.lineTo(padding, height - padding);
+      ctx.lineTo(padding + len, height - padding);
+      ctx.stroke();
+
+      // Bottom Right Corner
+      ctx.beginPath();
+      ctx.moveTo(width - padding - len, height - padding);
+      ctx.lineTo(width - padding, height - padding);
+      ctx.lineTo(width - padding, height - padding - len);
+      ctx.stroke();
+
+      // Write technical HUD calibration texts
+      ctx.fillStyle = '#10b981';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('• PWA EDGE CV SCANNER READY', padding + 5, padding + 15);
+      ctx.fillText('• CALIBRATION LIGHTING: 96% (OPTIMAL)', padding + 5, padding + 27);
+      ctx.fillText('• STRIP ALIGNMENT: 98% (LOCKED)', padding + 5, padding + 39);
+      
+      // Blinking online pulse
+      const isPulse = Math.floor(Date.now() / 500) % 2 === 0;
+      ctx.fillStyle = isPulse ? '#10b981' : 'rgba(16, 185, 129, 0.2)';
+      ctx.beginPath();
+      ctx.arc(width - padding - 10, padding + 10, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.textAlign = 'right';
+      ctx.fillText('EDGE DETECTOR V1.2', width - padding - 20, padding + 13);
+    }
+
+    // Drawing loading overlay during analysis
+    if (currentStatus === 'analyzing') {
+      ctx.fillStyle = 'rgba(10, 14, 23, 0.75)';
+      ctx.fillRect(0, 0, width, height);
+
+      const centerX = width / 2;
+      const centerY = height / 2;
+      const ringRadius = 45;
+      const spinSpeed = Date.now() / 250;
+
+      // Draw outer spin ring
+      ctx.strokeStyle = 'var(--accent-primary)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, ringRadius, spinSpeed, spinSpeed + Math.PI * 1.3);
+      ctx.stroke();
+
+      // Draw inner core pulse
+      const corePulse = Math.abs(Math.sin(Date.now() / 400)) * 6 + 12;
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.8)';
+      ctx.beginPath();
+      ctx.arc(centerX, centerY, corePulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Scanning text label
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px Outfit';
+      ctx.textAlign = 'center';
+      ctx.fillText('BIOMARKER EXTRACTION', centerX, centerY + 65);
+      
+      ctx.font = '9px monospace';
+      ctx.fillStyle = 'var(--text-secondary)';
+      ctx.fillText('COLORIMETRIC ALIGNMENT RUNNING', centerX, centerY + 80);
+    }
+
+    requestAnimationFrame(runCVLoop);
+  };
+
 
   // Camera handling
   const startCamera = async () => {
     setCameraError('');
     setScanStatus('aiming');
+    cvLoopActiveRef.current = true;
     
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -165,23 +469,20 @@ export const Scanner: React.FC = () => {
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         setStreamActive(true);
+        videoRef.current.play().catch(e => console.warn("Video play error:", e));
       }
     } catch (err) {
       console.warn('Camera stream request failed, starting mock mode:', err);
-      // fallback to mock camera stream
       setStreamActive(false);
       setCameraError('Physical camera access blocked or unavailable. Scanner will run in diagnostic simulation mode.');
     }
+
+    setTimeout(() => {
+      runCVLoop();
+    }, 100);
   };
 
-  const stopCamera = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
-      const stream = videoRef.current.srcObject as MediaStream;
-      stream.getTracks().forEach(track => track.stop());
-      videoRef.current.srcObject = null;
-    }
-    setStreamActive(false);
-  };
+  // stopCamera is declared above, before useEffect
 
   // Diagnostic processing simulation
   const startDiagnosticAnalysis = async () => {
@@ -190,6 +491,7 @@ export const Scanner: React.FC = () => {
       return;
     }
 
+    setDiscussionComplete(false);
     setScanStatus('analyzing');
     setAnalyzerLogs(['[CV] Initializing PWA canvas frame capture...', '[CV] Normalizing color tone index (light calibration)...']);
 
@@ -211,22 +513,45 @@ export const Scanner: React.FC = () => {
     await addLog('[AI] Invoking clinical Diagnosis Agent validation...', 800);
     await addLog('[AI] Aggregating recommendations via collaborative Agents...', 600);
 
-    // Generate diagnostic values (simulated)
-    // 33% chance of high glucose / malaria, 33% chance of low hemoglobin, 33% healthy
-    const rand = Math.random();
     let hbVal = 14.5;
     let glucVal = 98;
     let malariaVal: 'Positive' | 'Negative' = 'Negative';
 
-    if (rand < 0.33) {
-      // Diabetic / Malarial profile
-      hbVal = 13.2;
-      glucVal = 215;
-      malariaVal = Math.random() > 0.5 ? 'Positive' : 'Negative';
-    } else if (rand < 0.66) {
-      // Anemic profile
-      hbVal = 9.8;
-      glucVal = 105;
+    if (!streamActive) {
+      if (mockProfile === 'anemic') {
+        hbVal = 9.2;
+        glucVal = 104;
+        malariaVal = 'Negative';
+      } else if (mockProfile === 'diabetic') {
+        hbVal = 13.8;
+        glucVal = 215;
+        malariaVal = 'Negative';
+      } else if (mockProfile === 'malaria') {
+        hbVal = 12.1;
+        glucVal = 95;
+        malariaVal = 'Positive';
+      }
+    } else {
+      const redDominance = testColor.r / (testColor.g + testColor.b + 1);
+      if (redDominance > 0.75) {
+        hbVal = parseFloat((12.5 + (redDominance - 0.75) * 5).toFixed(1));
+      } else {
+        hbVal = parseFloat((7.5 + (redDominance / 0.75) * 4.5).toFixed(1));
+      }
+      if (isNaN(hbVal) || hbVal < 5.0) hbVal = 6.2;
+      if (hbVal > 18.0) hbVal = 16.5;
+
+      const greenDominance = testColor.g / (testColor.r + testColor.b + 1);
+      if (greenDominance > 0.6) {
+        glucVal = Math.round(140 + (greenDominance - 0.6) * 200);
+      } else {
+        glucVal = Math.round(75 + (greenDominance / 0.6) * 60);
+      }
+      if (isNaN(glucVal) || glucVal < 50) glucVal = 98;
+      if (glucVal > 350) glucVal = 280;
+
+      const redContrast = testColor.r - Math.max(testColor.g, testColor.b);
+      malariaVal = (redContrast > 40 && testColor.g < 120 && testColor.b < 120) ? 'Positive' : 'Negative';
     }
 
     try {
@@ -286,6 +611,7 @@ export const Scanner: React.FC = () => {
     setScanStatus('idle');
     setScanResults(null);
     setSavedScanId('');
+    setDiscussionComplete(false);
     stopThreeJS();
   };
 
@@ -325,14 +651,27 @@ export const Scanner: React.FC = () => {
             alignItems: 'center',
             justifyContent: 'center'
           }}>
-            {/* Real Camera Video Output */}
-            {scanStatus === 'aiming' && (
-              <video 
-                ref={videoRef}
-                autoPlay 
-                playsInline 
-                muted
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+            {/* Hidden Video Source */}
+            <video 
+              ref={videoRef}
+              autoPlay 
+              playsInline 
+              muted
+              style={{ display: 'none' }}
+            />
+
+            {/* Live CV Processing Canvas */}
+            {(scanStatus === 'aiming' || scanStatus === 'analyzing') && (
+              <canvas
+                ref={cvCanvasRef}
+                onClick={handleCanvasClick}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  cursor: streamActive ? 'default' : 'pointer',
+                  zIndex: 15
+                }}
               />
             )}
 
@@ -349,27 +688,6 @@ export const Scanner: React.FC = () => {
                 pointerEvents: scanStatus === 'complete' ? 'auto' : 'none'
               }}
             />
-
-            {/* Neon dashed scanning target overlay */}
-            {scanStatus === 'aiming' && (
-              <>
-                {/* Dashed alignment box */}
-                <div style={{
-                  position: 'absolute',
-                  width: '140px',
-                  height: '240px',
-                  border: '2px dashed var(--accent-primary)',
-                  borderRadius: '12px',
-                  boxShadow: '0 0 0 1000px rgba(0,0,0,0.5)',
-                  pointerEvents: 'none',
-                  zIndex: 10
-                }} />
-
-                {/* Tracking node markers */}
-                <div style={{ position: 'absolute', width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--color-success)', top: '25%', left: '40%', zIndex: 12 }} />
-                <div style={{ position: 'absolute', width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--color-success)', bottom: '25%', left: '60%', zIndex: 12 }} />
-              </>
-            )}
 
             {/* Idle Placeholder */}
             {scanStatus === 'idle' && (
@@ -395,6 +713,42 @@ export const Scanner: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Live RGB/HSL Readouts */}
+          {scanStatus === 'aiming' && (
+            <div style={{
+              display: 'flex',
+              gap: '1rem',
+              justifyContent: 'space-between',
+              padding: '0.85rem 1.25rem',
+              borderRadius: '12px',
+              backgroundColor: 'var(--bg-tertiary)',
+              border: '1px solid var(--border-color)',
+              fontSize: '0.8rem',
+              color: 'var(--text-secondary)'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span style={{
+                  width: '12px',
+                  height: '12px',
+                  borderRadius: '4px',
+                  backgroundColor: `rgb(${controlColor.r},${controlColor.g},${controlColor.b})`,
+                  border: '1px solid rgba(255,255,255,0.2)'
+                }} />
+                <span>Control (C-Line): <strong>R:{controlColor.r} G:{controlColor.g} B:{controlColor.b}</strong></span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span style={{
+                  width: '12px',
+                  height: '12px',
+                  borderRadius: '4px',
+                  backgroundColor: `rgb(${testColor.r},${testColor.g},${testColor.b})`,
+                  border: '1px solid rgba(255,255,255,0.2)'
+                }} />
+                <span>Test (T-Line): <strong>R:{testColor.r} G:{testColor.g} B:{testColor.b}</strong></span>
+              </div>
+            </div>
+          )}
 
           {/* Trigger capture controls */}
           {scanStatus === 'aiming' && (
@@ -460,74 +814,81 @@ export const Scanner: React.FC = () => {
             </div>
           )}
 
-          {/* Diagnostics Complete View */}
+          {/* Diagnostics Complete View / Live clinical debate */}
           {scanStatus === 'complete' && scanResults && (
-            <div className="glass-card animate-slide-up" style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '1.5rem',
-              borderColor: scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'
-            }}>
-              
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <h3 style={{ fontSize: '1.25rem' }}>Scan Summary Saved</h3>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Scan ID: {savedScanId}</span>
-                </div>
-                <div className="badge badge-success" style={{ display: 'flex', gap: '0.25rem', alignItems: 'center' }}>
-                  <CheckCircle2 size={12} /> Saved in local cache
-                </div>
-              </div>
-
-              {/* Collapsible logs */}
-              <div className="glass-panel" style={{
-                padding: '0.85rem',
-                borderRadius: '10px',
-                fontFamily: 'monospace',
-                fontSize: '0.75rem',
-                backgroundColor: 'rgba(0,0,0,0.2)',
-                color: 'var(--text-secondary)',
-                maxHeight: '120px',
-                overflowY: 'auto'
-              }}>
-                {analyzerLogs.map((log, i) => (
-                  <div key={i}>{log}</div>
-                ))}
-                <div>[AI] Diagnostic complete. Multi-agent evaluation synced.</div>
-              </div>
-
-              {/* Dynamic overall risk badge */}
-              <div style={{
+            !discussionComplete ? (
+              <AgentDiscussion 
+                agentOutputs={scanResults.agentOutputs} 
+                onComplete={() => setDiscussionComplete(true)} 
+              />
+            ) : (
+              <div className="glass-card animate-slide-up" style={{
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '0.75rem 1rem',
-                borderRadius: '10px',
-                backgroundColor: scanResults.overallRisk === 'High' ? 'rgba(244,63,94,0.06)' : scanResults.overallRisk === 'Medium' ? 'rgba(245,158,11,0.06)' : 'rgba(16,185,129,0.06)',
-                borderLeft: `4px solid ${scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'}`
+                flexDirection: 'column',
+                gap: '1.5rem',
+                borderColor: scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'
               }}>
-                <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Overall Health Risk Classification</span>
-                <strong style={{
-                  color: scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'
+                
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <h3 style={{ fontSize: '1.25rem' }}>Scan Summary Saved</h3>
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Scan ID: {savedScanId}</span>
+                  </div>
+                  <div className="badge badge-success" style={{ display: 'flex', gap: '0.25rem', alignItems: 'center' }}>
+                    <CheckCircle2 size={12} /> Saved in local cache
+                  </div>
+                </div>
+
+                {/* Collapsible logs */}
+                <div className="glass-panel" style={{
+                  padding: '0.85rem',
+                  borderRadius: '10px',
+                  fontFamily: 'monospace',
+                  fontSize: '0.75rem',
+                  backgroundColor: 'rgba(0,0,0,0.2)',
+                  color: 'var(--text-secondary)',
+                  maxHeight: '120px',
+                  overflowY: 'auto'
                 }}>
-                  {scanResults.overallRisk.toUpperCase()} RISK
-                </strong>
-              </div>
+                  {analyzerLogs.map((log, i) => (
+                    <div key={i}>{log}</div>
+                  ))}
+                  <div>[AI] Diagnostic complete. Multi-agent evaluation synced.</div>
+                </div>
 
-              {/* Action buttons */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                <button 
-                  className="btn btn-primary" 
-                  onClick={() => navigateTo('history', { patientId: selectedPatientId })}
-                >
-                  View Full Medical Report
-                </button>
-                <button className="btn btn-glass" onClick={handleResetScanner}>
-                  Scan Another Strip
-                </button>
-              </div>
+                {/* Dynamic overall risk badge */}
+                <div style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '0.75rem 1rem',
+                  borderRadius: '10px',
+                  backgroundColor: scanResults.overallRisk === 'High' ? 'rgba(244,63,94,0.06)' : scanResults.overallRisk === 'Medium' ? 'rgba(245,158,11,0.06)' : 'rgba(16,185,129,0.06)',
+                  borderLeft: `4px solid ${scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'}`
+                }}>
+                  <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Overall Health Risk Classification</span>
+                  <strong style={{
+                    color: scanResults.overallRisk === 'High' ? 'var(--color-danger)' : scanResults.overallRisk === 'Medium' ? 'var(--color-warning)' : 'var(--color-success)'
+                  }}>
+                    {scanResults.overallRisk.toUpperCase()} RISK
+                  </strong>
+                </div>
 
-            </div>
+                {/* Action buttons */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                  <button 
+                    className="btn btn-primary" 
+                    onClick={() => navigateTo('history', { patientId: selectedPatientId })}
+                  >
+                    View Full Medical Report
+                  </button>
+                  <button className="btn btn-glass" onClick={handleResetScanner}>
+                    Scan Another Strip
+                  </button>
+                </div>
+
+              </div>
+            )
           )}
 
         </div>

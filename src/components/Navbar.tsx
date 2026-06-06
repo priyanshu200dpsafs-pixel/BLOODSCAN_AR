@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import type { Page } from '../context/NavigationContext';
 import { useNavigation } from '../context/NavigationContext';
 import { useTheme } from '../context/ThemeContext';
 import { Sun, Moon, Menu, X, Activity, Wifi, WifiOff } from 'lucide-react';
@@ -8,7 +9,7 @@ export const Navbar: React.FC = () => {
   const { theme, toggleTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const handleNav = (page: any) => {
+  const handleNav = (page: Page) => {
     navigateTo(page);
     setMobileMenuOpen(false);
   };

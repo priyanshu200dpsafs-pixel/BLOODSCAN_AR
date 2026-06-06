@@ -29,10 +29,6 @@ export const Dashboard: React.FC = () => {
   // SVG Chart States
   const [hoveredBar, setHoveredBar] = useState<number | null>(null);
 
-  useEffect(() => {
-    loadDashboardData();
-  }, []);
-
   const loadDashboardData = async () => {
     const pList = await dbOps.getPatients();
     const sList = await dbOps.getScans();
@@ -55,6 +51,10 @@ export const Dashboard: React.FC = () => {
       highRisk
     });
   };
+
+  useEffect(() => {
+    loadDashboardData();
+  }, []);
 
   // SVG Custom Sparklines & Graphs
   const barChartData = [

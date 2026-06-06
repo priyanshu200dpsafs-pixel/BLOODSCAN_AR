@@ -31,11 +31,15 @@ export const PatientHistory: React.FC = () => {
   // Selected Report Modal
   const [activeReportScan, setActiveReportScan] = useState<ScanRecord | null>(null);
 
-  useEffect(() => {
-    loadPatients();
-  }, []);
+  const handleSelectPatient = async (patient: Patient) => {
+    setSelectedPatient(patient);
+    const scans = await dbOps.getScansForPatient(patient.id);
+    // Sort descending by date
+    const sorted = scans.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    setPatientScans(sorted);
+  };
 
-  const loadPatients = async () => {
+  async function loadPatients() {
     const list = await dbOps.getPatients();
     setPatients(list);
 
@@ -46,15 +50,12 @@ export const PatientHistory: React.FC = () => {
     } else if (list.length > 0 && !selectedPatient) {
       handleSelectPatient(list[0]);
     }
-  };
+  }
 
-  const handleSelectPatient = async (patient: Patient) => {
-    setSelectedPatient(patient);
-    const scans = await dbOps.getScansForPatient(patient.id);
-    // Sort descending by date
-    const sorted = scans.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    setPatientScans(sorted);
-  };
+  useEffect(() => {
+    loadPatients();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleAddPatientSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

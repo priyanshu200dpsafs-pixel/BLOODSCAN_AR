@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { dbOps } from '../services/db';
 import type { ChatMessage } from '../services/db';
 import { Bot, User, Send, Mic, MicOff, Volume2, VolumeX, Trash2 } from 'lucide-react';
+import { sanitizeMarkdownForTTS } from '../utils/markdownSanitizer';
+
 
 export const Assistant: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -17,7 +19,50 @@ export const Assistant: React.FC = () => {
   const [selectedVoiceName, setSelectedVoiceName] = useState<string>('');
 
   const messageEndRef = useRef<HTMLDivElement>(null);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
+
+  const loadChatHistory = async () => {
+    const list = await dbOps.getChatMessages();
+    if (list.length === 0) {
+      // Seed welcome message
+      const welcome: ChatMessage = {
+        id: 'msg-welcome',
+        sender: 'assistant',
+        text: 'Hello! I am your AI Health Assistant. I can help explain your diagnostic test scans, provide nutritional diet guides, or answer medical questions. Speak to me in English, Hindi, or Gujarati.',
+        timestamp: new Date().toISOString(),
+        language: 'en'
+      };
+      await dbOps.addChatMessage(welcome);
+      setMessages([welcome]);
+    } else {
+      setMessages(list);
+    }
+  };
+
+  const initSpeechRecognition = () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const rec = new SpeechRecognition();
+      rec.continuous = false;
+      rec.interimResults = false;
+      
+      rec.onstart = () => setIsListening(true);
+      rec.onend = () => setIsListening(false);
+      rec.onerror = (e: Event) => {
+        console.warn('Speech recognition error:', e);
+        setIsListening(false);
+      };
+      
+      rec.onresult = (event: { results: { 0: { 0: { transcript: string } } } }) => {
+        const text = event.results[0][0].transcript;
+        setInputText(text);
+      };
+      
+      recognitionRef.current = rec;
+    }
+  };
 
   useEffect(() => {
     loadChatHistory();
@@ -53,46 +98,9 @@ export const Assistant: React.FC = () => {
     messageEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, typing]);
 
-  const loadChatHistory = async () => {
-    const list = await dbOps.getChatMessages();
-    if (list.length === 0) {
-      // Seed welcome message
-      const welcome: ChatMessage = {
-        id: 'msg-welcome',
-        sender: 'assistant',
-        text: 'Hello! I am your AI Health Assistant. I can help explain your diagnostic test scans, provide nutritional diet guides, or answer medical questions. Speak to me in English, Hindi, or Gujarati.',
-        timestamp: new Date().toISOString(),
-        language: 'en'
-      };
-      await dbOps.addChatMessage(welcome);
-      setMessages([welcome]);
-    } else {
-      setMessages(list);
-    }
-  };
+  // loadChatHistory is declared above, before useEffect
 
-  const initSpeechRecognition = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const rec = new SpeechRecognition();
-      rec.continuous = false;
-      rec.interimResults = false;
-      
-      rec.onstart = () => setIsListening(true);
-      rec.onend = () => setIsListening(false);
-      rec.onerror = (e: any) => {
-        console.warn('Speech recognition error:', e);
-        setIsListening(false);
-      };
-      
-      rec.onresult = (event: any) => {
-        const text = event.results[0][0].transcript;
-        setInputText(text);
-      };
-      
-      recognitionRef.current = rec;
-    }
-  };
+  // initSpeechRecognition is declared above, before useEffect
 
   const handleVoiceInput = () => {
     if (!recognitionRef.current) {
@@ -121,7 +129,8 @@ export const Assistant: React.FC = () => {
     if (!speechEnabled) return;
     window.speechSynthesis.cancel();
 
-    const utterance = new SpeechSynthesisUtterance(text);
+    const cleanText = sanitizeMarkdownForTTS(text);
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     
     // Choose appropriate local voice rate
     if (language === 'hi') {
@@ -227,7 +236,7 @@ User query: "${userMsgText}"`;
 
     // Fallback Mock Mode (If no API Key is provided or API call fails)
     setTimeout(async () => {
-      let responseText = '';
+      let responseText: string;
       const normalizedInput = userMsgText.toLowerCase();
       
       if (language === 'en') {

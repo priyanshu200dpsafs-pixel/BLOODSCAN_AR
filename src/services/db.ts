@@ -1,3 +1,5 @@
+import { supabase } from './supabaseClient';
+
 export interface Patient {
   id: string;
   name: string;
@@ -34,7 +36,7 @@ export interface ChatMessage {
 export interface SyncItem {
   id: string;
   type: 'add_patient' | 'add_scan';
-  data: any;
+  data: unknown;
   timestamp: string;
 }
 
@@ -84,11 +86,44 @@ export const dbOps = {
   // Patients
   async addPatient(patient: Patient): Promise<void> {
     const store = await getStore('patients', 'readwrite');
-    return new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const req = store.put(patient);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
+
+    const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+    let synced = false;
+
+    if (isOnline && supabase) {
+      try {
+        const { error } = await supabase.from('patients').upsert({
+          id: patient.id,
+          name: patient.name,
+          age: patient.age,
+          gender: patient.gender,
+          blood_group: patient.bloodGroup,
+          phone: patient.phone,
+          created_at: patient.createdAt
+        });
+        if (!error) {
+          synced = true;
+        } else {
+          console.error("Supabase patient upload failed:", error);
+        }
+      } catch (e) {
+        console.error("Supabase connection error:", e);
+      }
+    }
+
+    if (!synced) {
+      await this.addToSyncQueue({
+        id: `sync-pat-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        type: 'add_patient',
+        data: patient,
+        timestamp: new Date().toISOString()
+      });
+    }
   },
 
   async getPatients(): Promise<Patient[]> {
@@ -111,12 +146,54 @@ export const dbOps = {
 
   // Scans
   async addScan(scan: ScanRecord): Promise<void> {
+    const isOnline = typeof navigator !== 'undefined' && navigator.onLine;
+    let synced = false;
+
+    if (isOnline && supabase) {
+      try {
+        const { error } = await supabase.from('scans').upsert({
+          id: scan.id,
+          patient_id: scan.patientId,
+          patient_name: scan.patientName,
+          date: scan.date,
+          hemoglobin: scan.hemoglobin,
+          glucose: scan.glucose,
+          malaria: scan.malaria,
+          confidence: scan.confidence,
+          risk_level: scan.riskLevel,
+          notes: scan.notes,
+          agent_report: scan.agentReport
+        });
+        if (!error) {
+          synced = true;
+          scan.syncStatus = 'synced';
+        } else {
+          console.error("Supabase scan upload failed:", error);
+        }
+      } catch (e) {
+        console.error("Supabase connection error:", e);
+      }
+    }
+
+    if (!synced) {
+      scan.syncStatus = 'pending';
+    }
+
     const store = await getStore('scans', 'readwrite');
-    return new Promise((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const req = store.put(scan);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
+
+    if (!synced) {
+      await this.addToSyncQueue({
+        id: `sync-scan-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        type: 'add_scan',
+        data: scan,
+        timestamp: new Date().toISOString()
+      });
+    }
   },
 
   async getScans(): Promise<ScanRecord[]> {

@@ -41,8 +41,33 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // If it's a dynamic endpoint or maps/api request, do Network-First
-  if (url.origin !== self.location.origin || url.pathname.includes('/api/')) {
+  // 1. Intercept OpenStreetMap Map Tiles: Cache-First
+  if (url.hostname.includes('tile.openstreetmap.org') || url.hostname.includes('openstreetmap.org')) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        if (cachedResponse) {
+          return cachedResponse;
+        }
+        return fetch(event.request).then((response) => {
+          // OpenStreetMap tiles are cross-origin and might return status 0 (opaque), which is safe to cache
+          if (!response || (response.status !== 200 && response.status !== 0)) {
+            return response;
+          }
+          const responseClone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseClone);
+          });
+          return response;
+        }).catch(() => {
+          return new Response('', { status: 404 });
+        });
+      })
+    );
+    return;
+  }
+
+  // 2. Dynamic endpoints or API / Supabase requests: Network-First
+  if (url.origin !== self.location.origin || url.pathname.includes('/api/') || url.pathname.includes('/rest/v1/')) {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
@@ -58,7 +83,7 @@ self.addEventListener('fetch', (event) => {
         })
     );
   } else {
-    // Static assets: Cache-First
+    // 3. Static local assets: Cache-First
     event.respondWith(
       caches.match(event.request).then((cachedResponse) => {
         if (cachedResponse) {

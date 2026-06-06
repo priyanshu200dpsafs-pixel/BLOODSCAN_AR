@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { 
   MapPin, 
   Navigation, 
@@ -16,11 +16,64 @@ import {
 } from 'lucide-react';
 import L from 'leaflet';
 
+interface Center {
+  id: string;
+  name: string;
+  type: string;
+  lat: number;
+  lng: number;
+  distance: string;
+  phone: string;
+  address: string;
+  facilities: string[];
+  timing: string;
+}
+
+// Anand District healthcare centers
+const centers: Center[] = [
+  {
+    id: 'center-1',
+    name: 'Anand District Sub-District Hospital',
+    type: 'Government Hospital',
+    lat: 22.556,
+    lng: 72.951,
+    distance: '1.2 km',
+    phone: '+91 2692 250240',
+    address: 'Near Town Hall, Anand, Gujarat 388001',
+    facilities: ['24x7 Emergency', 'AI Diagnostic Station', 'Pathology Lab', 'Cardiac ICU Ambulance Class I'],
+    timing: 'Open 24 Hours'
+  },
+  {
+    id: 'center-2',
+    name: 'Vaghasi Primary Health Center (PHC)',
+    type: 'Primary Health Center',
+    lat: 22.585,
+    lng: 72.924,
+    distance: '4.8 km',
+    phone: '+91 2692 291301',
+    address: 'PHC Campus, Vaghasi Village, Anand, Gujarat',
+    facilities: ['Outpatient Care (OPD)', 'BloodScan Screening Point', 'Vaccinations'],
+    timing: '9:00 AM - 5:00 PM'
+  },
+  {
+    id: 'center-3',
+    name: 'Charutar Arogya Mandal Clinic',
+    type: 'Charitable Clinic',
+    lat: 22.541,
+    lng: 72.968,
+    distance: '2.5 km',
+    phone: '+91 2692 228411',
+    address: 'Station Road, Anand, Gujarat 388001',
+    facilities: ['General Diagnostics', 'Consultation', 'Pharmacy'],
+    timing: '8:00 AM - 8:00 PM'
+  }
+];
+
 export const NearbyCenters: React.FC = () => {
   const mapRef = useRef<HTMLDivElement>(null);
   const leafletMapInstance = useRef<L.Map | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCenter, setSelectedCenter] = useState<any>(null);
+  const [selectedCenter, setSelectedCenter] = useState<Center | null>(null);
   const [mapInitialized, setMapInitialized] = useState(false);
   
   // Geolocation States
@@ -54,45 +107,58 @@ export const NearbyCenters: React.FC = () => {
   // Active view tab: 'centers' or 'emergency'
   const [activeTab, setActiveTab] = useState<'centers' | 'emergency'>('centers');
 
-  // Anand District healthcare centers
-  const centers = [
-    {
-      id: 'center-1',
-      name: 'Anand District Sub-District Hospital',
-      type: 'Government Hospital',
-      lat: 22.556,
-      lng: 72.951,
-      distance: '1.2 km',
-      phone: '+91 2692 250240',
-      address: 'Near Town Hall, Anand, Gujarat 388001',
-      facilities: ['24x7 Emergency', 'AI Diagnostic Station', 'Pathology Lab', 'Cardiac ICU Ambulance Class I'],
-      timing: 'Open 24 Hours'
-    },
-    {
-      id: 'center-2',
-      name: 'Vaghasi Primary Health Center (PHC)',
-      type: 'Primary Health Center',
-      lat: 22.585,
-      lng: 72.924,
-      distance: '4.8 km',
-      phone: '+91 2692 291301',
-      address: 'PHC Campus, Vaghasi Village, Anand, Gujarat',
-      facilities: ['Outpatient Care (OPD)', 'BloodScan Screening Point', 'Vaccinations'],
-      timing: '9:00 AM - 5:00 PM'
-    },
-    {
-      id: 'center-3',
-      name: 'Charutar Arogya Mandal Clinic',
-      type: 'Charitable Clinic',
-      lat: 22.541,
-      lng: 72.968,
-      distance: '2.5 km',
-      phone: '+91 2692 228411',
-      address: 'Station Road, Anand, Gujarat 388001',
-      facilities: ['General Diagnostics', 'Consultation', 'Pharmacy'],
-      timing: '8:00 AM - 8:00 PM'
+  // Audio Siren Synthesizer
+  const stopSiren = useCallback(() => {
+    try {
+      oscillatorRef.current?.stop();
+      modulatorRef.current?.stop();
+      audioContextRef.current?.close();
+    } catch {
+      // Ignore audio context closing errors safely
     }
-  ];
+    oscillatorRef.current = null;
+    modulatorRef.current = null;
+    audioContextRef.current = null;
+  }, []);
+
+  const startSiren = useCallback(() => {
+    if (sirenMuted) return;
+    try {
+      stopSiren();
+      const AudioCtx = window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      
+      const osc = ctx.createOscillator();
+      const gainNode = ctx.createGain();
+      
+      osc.type = 'sawtooth';
+      osc.frequency.value = 600; // Base frequency
+      
+      // Siren modulator (swings frequency back and forth)
+      const modulatorOsc = ctx.createOscillator();
+      const modulatorGain = ctx.createGain();
+      modulatorOsc.frequency.value = 2.0; // 2Hz oscillation
+      modulatorGain.gain.value = 150; // swings between 450Hz and 750Hz
+      
+      modulatorOsc.connect(modulatorGain);
+      modulatorGain.connect(osc.frequency);
+      
+      osc.connect(gainNode);
+      gainNode.connect(ctx.destination);
+      
+      gainNode.gain.setValueAtTime(0.05, ctx.currentTime); // keep volume low/comfortable
+      
+      modulatorOsc.start();
+      osc.start();
+      
+      audioContextRef.current = ctx;
+      oscillatorRef.current = osc;
+      modulatorRef.current = modulatorOsc;
+    } catch (e) {
+      console.warn("Failed to generate Web Audio siren:", e);
+    }
+  }, [sirenMuted, stopSiren]);
 
   // 1. Map Initialization
   useEffect(() => {
@@ -154,58 +220,7 @@ export const NearbyCenters: React.FC = () => {
         leafletMapInstance.current = null;
       }
     };
-  }, []);
-
-  // 2. Audio Siren Synthesizer
-  const startSiren = () => {
-    if (sirenMuted) return;
-    try {
-      stopSiren();
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      
-      const osc = ctx.createOscillator();
-      const gainNode = ctx.createGain();
-      
-      osc.type = 'sawtooth';
-      osc.frequency.value = 600; // Base frequency
-      
-      // Siren modulator (swings frequency back and forth)
-      const modulatorOsc = ctx.createOscillator();
-      const modulatorGain = ctx.createGain();
-      modulatorOsc.frequency.value = 2.0; // 2Hz oscillation
-      modulatorGain.gain.value = 150; // swings between 450Hz and 750Hz
-      
-      modulatorOsc.connect(modulatorGain);
-      modulatorGain.connect(osc.frequency);
-      
-      osc.connect(gainNode);
-      gainNode.connect(ctx.destination);
-      
-      gainNode.gain.setValueAtTime(0.05, ctx.currentTime); // keep volume low/comfortable
-      
-      modulatorOsc.start();
-      osc.start();
-      
-      audioContextRef.current = ctx;
-      oscillatorRef.current = osc;
-      modulatorRef.current = modulatorOsc;
-    } catch (e) {
-      console.warn("Failed to generate Web Audio siren:", e);
-    }
-  };
-
-  const stopSiren = () => {
-    try {
-      oscillatorRef.current?.stop();
-      modulatorRef.current?.stop();
-      audioContextRef.current?.close();
-    } catch (e) {}
-    oscillatorRef.current = null;
-    modulatorRef.current = null;
-    audioContextRef.current = null;
-  };
+  }, [stopSiren]);
 
   useEffect(() => {
     if (dispatchActive && dispatchPhase === 'transit' && !sirenMuted) {
@@ -213,7 +228,7 @@ export const NearbyCenters: React.FC = () => {
     } else {
       stopSiren();
     }
-  }, [dispatchActive, dispatchPhase, sirenMuted]);
+  }, [dispatchActive, dispatchPhase, sirenMuted, startSiren, stopSiren]);
 
   // 3. User Geolocation Handling
   const requestLocation = () => {
@@ -397,7 +412,7 @@ export const NearbyCenters: React.FC = () => {
     }, 900);
 
     return () => clearInterval(interval);
-  }, [dispatchPhase, currentRouteIndex, routePoints]);
+  }, [dispatchPhase, currentRouteIndex, routePoints, stopSiren]);
 
   const handleResetDispatch = () => {
     stopSiren();
@@ -422,7 +437,7 @@ export const NearbyCenters: React.FC = () => {
     }
   };
 
-  const handleSelectCenter = (center: any) => {
+  const handleSelectCenter = (center: Center) => {
     setSelectedCenter(center);
     setActiveTab('centers');
     if (leafletMapInstance.current) {

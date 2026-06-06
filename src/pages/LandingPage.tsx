@@ -12,13 +12,21 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
+interface SimData {
+  hemoglobin: number;
+  glucose: number;
+  malaria: string;
+  confidence: number;
+  risk: string;
+}
+
 export const LandingPage: React.FC = () => {
   const { navigateTo } = useNavigation();
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   
   // Interactive Simulator States
   const [simState, setSimState] = useState<'idle' | 'scanning' | 'done'>('idle');
-  const [simData, setSimData] = useState<any>(null);
+  const [simData, setSimData] = useState<SimData | null>(null);
 
   const startSimulator = () => {
     setSimState('scanning');

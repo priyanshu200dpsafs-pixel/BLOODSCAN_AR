@@ -12,7 +12,7 @@ import { NearbyCenters } from './pages/NearbyCenters';
 import { AdminPanel } from './pages/AdminPanel';
 
 export const App: React.FC = () => {
-  const { currentPage, user } = useNavigation();
+  const { currentPage, user, navigateTo } = useNavigation();
 
   // Helper to render the active page component
   const renderPage = () => {
@@ -46,11 +46,9 @@ export const App: React.FC = () => {
   // Protect dashboard routes (redirect unauthorized visitors to login)
   React.useEffect(() => {
     if (isDashboardLayout && !user) {
-      // Force redirect back to auth portal
-      // Note: We access navigateTo via NavigationContext but since we are inside App
-      // we can let the parent navigation context trigger it or let the user login.
+      navigateTo('auth');
     }
-  }, [currentPage, user, isDashboardLayout]);
+  }, [currentPage, user, isDashboardLayout, navigateTo]);
 
   return (
     <div className="app-layout">
